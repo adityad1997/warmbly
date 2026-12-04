@@ -8,7 +8,7 @@ export const DOCS = 'https://docs.warmbly.com';
 export const APP = 'https://app.warmbly.com';
 
 export const oneLiner =
-  'Warmbly is an open-source (Apache 2.0) cold email and email warmup platform: it warms mailboxes in a shared, policed pool, sends multi-step campaigns from unlimited mailboxes, and collects every reply in one inbox. Use the hosted cloud or self-host it with one command.';
+  'Warmbly is an open-source (Apache 2.0) cold email, email warmup and multichannel outreach platform: it warms mailboxes in a shared, policed pool, sends multi-step campaigns from unlimited mailboxes with optional LinkedIn and social steps, and collects every reply in one inbox. Use the hosted cloud or self-host it with one command.';
 
 export const featureList = [
   'Email warmup in a shared pool of real mailboxes, starting at 10 emails a day and ramping by one a day to 40',
@@ -16,8 +16,11 @@ export const featureList = [
   'Unlimited mailboxes and unlimited warmup on every paid plan',
   'Google Workspace, Microsoft 365 and any IMAP/SMTP mailbox',
   'Multi-step sequences with branching, sending windows and per-mailbox daily caps (50 a day by default)',
-  'Unified inbox across every mailbox, with reply labels',
+  'Social steps in the same campaigns: LinkedIn, Instagram, WhatsApp, Telegram and Facebook, priced per connected account',
+  'Unified inbox across every mailbox and social account, with reply labels and an AI agent that drafts replies for approval',
   'Automations, analytics and a built-in CRM with pipelines, deals and tasks',
+  'Remie, an AI assistant that searches your data and manages campaigns, sending only with your approval',
+  'Embeddable lead capture forms',
   'Inbox placement tests, suppression lists and one-click unsubscribe',
   'Agency plans with unlimited client workspaces, a shared monthly send pool and a branded client portal',
   'REST API, signed webhooks, SDKs for JavaScript, Python and Go, a CLI and an MCP server for AI agents',
@@ -31,7 +34,7 @@ export const keyFacts: [string, string][] = [
   ['Self-host', 'curl -fsSL https://warmbly.com/install.sh | sh (Docker, no cloud account needed). Self-hosted warmup pairs only the mailboxes on that instance; self-hosted instances are community supported.'],
   ['Hosted price', 'From $29 a month (Starter, 150 cold emails a day). 20% off yearly. No per-seat or per-mailbox fees.'],
   ['Mailboxes', 'Unlimited on every paid plan, under fair use of one mailbox per daily email the plan includes.'],
-  ['Warmup', 'Unlimited on every paid plan, in the premium pool. Starts at 10 a day, adds one a day, tops out at 40; most mailboxes settle in 3 to 6 weeks.'],
+  ['Warmup', 'Unlimited on every paid plan, in the Regular pool. Starts at 10 a day, adds one a day, tops out at 40; most mailboxes settle in 3 to 6 weeks.'],
   ['Free trial', '14 days, no card: two mailboxes warming in the free pool and 20 cold emails a day.'],
   ['Mailbox providers', 'Google Workspace and Gmail, Microsoft 365 and Outlook, and any IMAP/SMTP server.'],
   ['Default sending limit', '50 cold emails a day per mailbox, adjustable.'],
