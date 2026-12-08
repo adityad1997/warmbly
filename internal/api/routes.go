@@ -609,6 +609,10 @@ func Run(
 		mcpServer := base.Group("/mcp")
 		mcpServer.Use(m.MCPAuthMiddleware(), m.ResourceScopeGate(), m.APIKeyUsageMiddleware(), m.RateLimitMiddleware(models.RateLimitWrite))
 		mcpServer.POST("", h.MCPEndpoint)
+		// Spec: GET without an SSE stream and DELETE without session teardown
+		// must be 405, not 404 (Cursor treats 404 as a dead session).
+		mcpServer.GET("", h.MCPMethodNotAllowed)
+		mcpServer.DELETE("", h.MCPMethodNotAllowed)
 
 		// API-accessible group: routes that accept either a JWT or an API key.
 		// CombinedAuthMiddleware sets the same context keys for both; the usage

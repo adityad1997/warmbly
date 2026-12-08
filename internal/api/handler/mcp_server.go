@@ -4,6 +4,8 @@
 // RequiredAPIPerm bits, tools/list reflects only what the key's permission mask
 // allows, and send-class tools are never exposed. tools/list carries the core tools plus
 // find_tools and call_tool, which reach the rest; ?tools=all lists everything.
+// GET and DELETE answer 405: this endpoint is POST-only (no SSE stream, no
+// server-side session teardown), which Cursor requires instead of a bare 404.
 package handler
 
 import (
@@ -34,6 +36,14 @@ type jsonRPCRequest struct {
 	ID      json.RawMessage `json:"id,omitempty"`
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+// MCPMethodNotAllowed — GET/DELETE /api/v1/mcp. Streamable HTTP allows an
+// optional SSE GET and a session DELETE; we offer neither, so answer 405 with
+// Allow: POST. A Gin 404 here makes Cursor tombstone the transport after OAuth.
+func (h *Handler) MCPMethodNotAllowed(c *gin.Context) {
+	c.Header("Allow", "POST")
+	c.Status(http.StatusMethodNotAllowed)
 }
 
 // MCPEndpoint — POST /api/v1/mcp. Handles one JSON-RPC message.
