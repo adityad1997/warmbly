@@ -1983,7 +1983,11 @@ func (s *service) ProcessIncomingReply(ctx context.Context, emailAccountID uuid.
 		payload["contact_id"] = contactID.String()
 	}
 	addTagVerdict(payload, tagged)
-	s.emit(ctx, *account.OrganizationID, models.WebhookEventCampaignReplyReceived, payload)
+	// campaign.reply_received is a campaign-thread event: require a resolved
+	// campaign_id (In-Reply-To task, latest prior send, or copied-lead match).
+	if campaignID != nil {
+		s.emit(ctx, *account.OrganizationID, models.WebhookEventCampaignReplyReceived, payload)
+	}
 	if !models.IsAutomatedIntent(intent) && s.answersWorkspaceSend(ctx, msg, *account.OrganizationID) {
 		inbox := maps.Clone(payload)
 		inbox["trigger"] = "inbox_reply"

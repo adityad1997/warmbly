@@ -130,6 +130,12 @@ func TestProcessIncomingReplyRecordsTheTaggerVerdictEverywhere(t *testing.T) {
 				t.Errorf("reply_intent = %q, want %q", progress.intent, tc.wantStored)
 			}
 			reply := events.data[models.WebhookEventCampaignReplyReceived]
+			if tc.noCampaign {
+				if reply != nil {
+					t.Fatal("campaign.reply_received must not fire without a campaign")
+				}
+				continue
+			}
 			if reply == nil {
 				t.Fatal("no campaign.reply_received event")
 			}
