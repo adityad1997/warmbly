@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -37,6 +36,7 @@ type Fake struct {
 	domains    map[string]*fakeDomain
 	mailboxes  map[string]*fakeMailbox
 	dns        map[string][]DNSRecord
+	dnsConns   map[string]*fakeDNSConn
 	events     []Event
 	idem       map[string]idemEntry
 	delegation *Delegation
@@ -53,6 +53,10 @@ type Fake struct {
 	social *fakeSocial
 	// linkPage builds a link session URL when a stand-in consent page is served.
 	linkPage func(sessionID string) string
+	// linked holds the mailbox links of the linked-workspace section.
+	linked *fakeLinked
+	// mailboxLinkPage builds a mailbox link session URL when a stand-in consent page is served.
+	mailboxLinkPage func(sessionID string) string
 }
 
 type fakeQuote struct {
@@ -142,6 +146,7 @@ func NewFake() *Fake {
 		domains:    map[string]*fakeDomain{},
 		mailboxes:  map[string]*fakeMailbox{},
 		dns:        map[string][]DNSRecord{},
+		dnsConns:   map[string]*fakeDNSConn{},
 		idem:       map[string]idemEntry{},
 		renewing:   map[string]bool{},
 		accountDel: map[string]*Delegation{},
@@ -149,6 +154,7 @@ func NewFake() *Fake {
 		settings:   PartnerSettings{RegistrantNotices: "registrar", DMARCPolicyDefault: "none"},
 		balance:    250_000_000,
 		social:     newFakeSocial(),
+		linked:     newFakeLinked(),
 	}
 }
 
@@ -341,7 +347,7 @@ func contactProblems(c *Contact) []string {
 		return []string{"registrant"}
 	}
 	var bad []string
-	req := map[string]string{"first_name": c.FirstName, "last_name": c.LastName, "email": c.Email, "address1": c.Address1, "city": c.City, "postal_code": c.PostalCode}
+	req := map[string]string{"first_name": c.FirstName, "last_name": c.LastName, "address1": c.Address1, "city": c.City, "postal_code": c.PostalCode}
 	for k, v := range req {
 		if strings.TrimSpace(v) == "" {
 			bad = append(bad, k)
@@ -353,7 +359,7 @@ func contactProblems(c *Contact) []string {
 	if !fakeCountry.MatchString(c.Country) {
 		bad = append(bad, "country")
 	}
-	if !strings.Contains(c.Email, "@") && !slices.Contains(bad, "email") {
+	if c.Email != "" && !strings.Contains(c.Email, "@") {
 		bad = append(bad, "email")
 	}
 	sort.Strings(bad)

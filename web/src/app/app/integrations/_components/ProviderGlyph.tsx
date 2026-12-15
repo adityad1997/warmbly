@@ -4,6 +4,7 @@
 // usable square mark get a solid tile in the brand color, then a neutral initial.
 
 import { cn } from "@/lib/utils";
+import companyEnrichLogo from "@/assets/companyenrich.svg";
 
 import { RAW_BRAND_LOGOS } from "./brandLogos";
 import { GLYPH_DIMS, type GlyphSize } from "./glyphSize";
@@ -24,10 +25,6 @@ const BRAND_ICON: Record<string, { hex: string; path: string }> = {
     millionverifier: {
         hex: "#1FB25A",
         path: "M12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2zm-1.2 14.4-4.2-4.2 1.7-1.7 2.5 2.5 6.1-6.1 1.7 1.7-7.8 7.8z",
-    },
-    reoon: {
-        hex: "#0D9488",
-        path: "M12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2zm4.95 7.05-5.657 5.657-2.828-2.829 1.414-1.414 1.414 1.414 4.243-4.242 1.414 1.414z",
     },
     discord: {
         hex: "#5865F2",
@@ -76,6 +73,10 @@ export default function ProviderGlyph({
     size?: GlyphSize;
 }) {
     const { tile: tileDim, icon: iconDim, text: textDim } = GLYPH_DIMS[size];
+
+    if (provider === "companyenrich") {
+        return <img src={companyEnrichLogo} alt={name} className={cn("shrink-0", tileDim)} />;
+    }
 
     const raw = RAW_BRAND_LOGOS[provider];
     if (raw) {

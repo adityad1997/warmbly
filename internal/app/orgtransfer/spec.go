@@ -382,7 +382,7 @@ var Tables = []Table{
 		Name: "oauth_access_grants", Group: models.OrgDataGroupCore,
 		PartnerRefs:   []string{"application_id"},
 		Scope:         scopeOrg,
-		ResetOnImport: []string{"last_used_at"},
+		ResetOnImport: []string{"last_used_at", "refresh_rotated_at", "refresh_replay_sealed"},
 	},
 	{
 		// Below oauth_applications: an endpoint owned by an OAuth app carries
@@ -1168,6 +1168,7 @@ var ExcludedTables = map[string]string{
 	"store_accounts":                   "Bought through this instance's GraphKit partner account and billed from this instance's ledger; the purchase cannot move with an archive. The connected mailboxes travel, and a domain leaves through transfer-out.",
 	"store_quotes":                     "Bought through this instance's GraphKit partner account and billed from this instance's ledger; the purchase cannot move with an archive. The connected mailboxes travel, and a domain leaves through transfer-out.",
 	"store_graphkit_connection":        "The instance's own GraphKit connection, not workspace data; its secrets are sealed under this instance's key.",
+	"store_graphkit_connect_attempts":  "One-click GraphKit connects an instance admin started on this instance, not workspace data; the verifier is sealed under this instance's key.",
 	"store_orders":                     "Bought through this instance's GraphKit partner account and billed from this instance's ledger; the purchase cannot move with an archive. The connected mailboxes travel, and a domain leaves through transfer-out.",
 	"store_domains":                    "Bought through this instance's GraphKit partner account and billed from this instance's ledger; the purchase cannot move with an archive. The connected mailboxes travel, and a domain leaves through transfer-out.",
 	"store_mailboxes":                  "Bought through this instance's GraphKit partner account and billed from this instance's ledger; the purchase cannot move with an archive. The connected mailboxes travel, and a domain leaves through transfer-out.",
@@ -1254,7 +1255,7 @@ var ExcludedTables = map[string]string{
 	"slack_link_codes":                 "In-flight Slack account links, valid for minutes.",
 	"slack_agent_threads":              "Which Slack thread the assistant answers in for which conversation. The Slack install they belong to does not travel; the conversations themselves do, with agent_sessions.",
 	"slack_inbox_threads":              "Which Slack thread mirrors which inbox conversation. The Slack install and its channel do not travel; the conversations themselves do, with the unified inbox.",
-	"user_view_preferences":            "Each member's own column layout and sort for the dashboard's lists, and their unibox scope rail arrangement. It belongs to the person rather than the workspace: members are matched by account on import and a layout names custom fields the destination may not hold yet, so everyone starts from the default view and picks their columns again.",
+	"user_view_preferences":            "Personal list layouts, unibox rail arrangements and mailbox import preferences belong to each member and reset on the destination.",
 	"campaign_send_plan_snapshots":     "Today's precomputed send plan for a campaign, derived from the campaign, its leads, its mailboxes and this instance's limits, which all travel. Keyed to this instance's budget day, and naming mailboxes and workers. The destination's own background snapshotter recomputes it.",
 	"org_export_jobs":                  "The exports this instance ran for the workspace, each naming an archive in this instance's object storage that expires after 7 days. The archive is the export; the destination keeps its own list.",
 	"org_import_jobs":                  "The imports this instance ran into the workspace, with their progress and the uploaded archive's storage key here. An import is work the instance doing it records for itself.",

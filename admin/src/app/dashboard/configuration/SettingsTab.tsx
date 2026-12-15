@@ -32,6 +32,11 @@ const STORE_PRICING_KEY = ["admin", "store", "pricing"];
 const TTL_MIN_HOURS = 1;
 const TTL_MAX_HOURS = 48;
 
+// Daily new-campaign ceiling, mirroring internal/config/constants.go.
+const CAMPAIGNS_PER_DAY_DEFAULT = 20;
+const CAMPAIGNS_PER_DAY_MIN = 1;
+const CAMPAIGNS_PER_DAY_MAX = 100000;
+
 // Sending-domain authentication grace, mirroring internal/app/instancesettings.
 const AUTH_GRACE_MIN_HOURS = 1;
 const AUTH_GRACE_MAX_HOURS = 720;
@@ -471,6 +476,8 @@ const SOCIAL_USD_MAX = 500;
 
 const STORE_DEFAULTS: StoreSettings = {
     mailbox_monthly_micros: 3_000_000,
+    mailbox_agency_micros: 2_800_000,
+    mailbox_agency_pro_micros: 2_500_000,
     domain_markup_percent: 0,
     domain_markup_fixed_micros: 0,
     mailbox_bill_lead_days: 5,
@@ -483,6 +490,8 @@ const STORE_DEFAULTS: StoreSettings = {
 
 interface StoreForm {
     mailboxMonthly: string;
+    mailboxAgency: string;
+    mailboxAgencyPro: string;
     markupPercent: string;
     markupFixed: string;
     billLead: string;
@@ -504,8 +513,12 @@ function dollarsToMicros(raw: string): number {
 
 function toStoreForm(s: StoreSettings | undefined): StoreForm {
     const store = { ...STORE_DEFAULTS, ...s };
+    // An older backend sends one price: a customised one covers the agency plans too.
+    const flat = store.mailbox_monthly_micros !== STORE_DEFAULTS.mailbox_monthly_micros;
     return {
         mailboxMonthly: microsToDollars(store.mailbox_monthly_micros),
+        mailboxAgency: microsToDollars(s?.mailbox_agency_micros ?? (flat ? store.mailbox_monthly_micros : 2_800_000)),
+        mailboxAgencyPro: microsToDollars(s?.mailbox_agency_pro_micros ?? (flat ? store.mailbox_monthly_micros : 2_500_000)),
         markupPercent: String(store.domain_markup_percent),
         markupFixed: microsToDollars(store.domain_markup_fixed_micros),
         billLead: String(store.mailbox_bill_lead_days ?? 5),
@@ -525,6 +538,8 @@ function dollarsValid(raw: string, max: number): boolean {
 function storeFormValid(f: StoreForm): boolean {
     return (
         dollarsValid(f.mailboxMonthly, STORE_USD_MAX) &&
+        dollarsValid(f.mailboxAgency, STORE_USD_MAX) &&
+        dollarsValid(f.mailboxAgencyPro, STORE_USD_MAX) &&
         syncFieldValid(f.markupPercent, 0, STORE_PERCENT_MAX) &&
         dollarsValid(f.markupFixed, STORE_USD_MAX) &&
         syncFieldValid(f.billLead, STORE_LEAD_MIN, STORE_LEAD_MAX) &&
@@ -543,7 +558,8 @@ function retailDomainMicros(wholesale: number, percent: number, fixed: number): 
 }
 
 function mailboxPreview(f: StoreForm): string {
-    return `Customers pay ${formatUSD(dollarsToMicros(f.mailboxMonthly) / MICROS_PER_USD)} per mailbox per month`;
+    const usd = (v: string) => formatUSD(dollarsToMicros(v) / MICROS_PER_USD);
+    return `Customers pay ${usd(f.mailboxMonthly)} per mailbox per month, ${usd(f.mailboxAgency)} on Agency and ${usd(f.mailboxAgencyPro)} on Agency Pro`;
 }
 
 // What a .com sells for at the form's markup, from the live wholesale price.
@@ -561,6 +577,7 @@ interface FormState {
     ttlHours: string;
     allowInvitedSignup: boolean;
     sync: Record<SyncFieldKey, string>;
+    campaignsPerDay: string;
     retention: Record<RetentionFieldKey, string>;
     tracking: Record<TrackingFieldKey, string>;
     placement: Record<PlacementFieldKey, string>;
@@ -586,6 +603,7 @@ function toForm(s: InstanceSettings): FormState {
             fullCheckMin: String(syncSetting(s.sync, "full_check_min_minutes")),
             fullCheckMax: String(syncSetting(s.sync, "full_check_max_minutes")),
         },
+        campaignsPerDay: String(s.campaigns?.daily_new_per_org ?? CAMPAIGNS_PER_DAY_DEFAULT),
         retention: {
             engagementDays: String(s.retention.engagement_event_days),
             formDays: String(s.retention.form_event_days),
@@ -696,6 +714,8 @@ export function SettingsTab({ onDirtyChange, onSwitchTab }: SettingsTabProps) {
             form.authGraceHours !== String(server.deliverability.auth_grace_hours) ||
             form.autoVendorReconnect !== (server.mailbox_signin?.auto_vendor_reconnect ?? true) ||
             form.premiumPoolEnabled !== (server.warmup?.premium_pool_enabled ?? true) ||
+            form.campaignsPerDay !==
+                String(server.campaigns?.daily_new_per_org ?? CAMPAIGNS_PER_DAY_DEFAULT) ||
             retentionDirty ||
             trackingDirty ||
             placementDirty ||
@@ -713,6 +733,8 @@ export function SettingsTab({ onDirtyChange, onSwitchTab }: SettingsTabProps) {
         form !== null &&
         SYNC_FIELDS.every((f) => syncFieldValid(form.sync[f.key], f.min, f.max)) &&
         fullCheckOrdered;
+    const campaignsPerDayValid =
+        form !== null && syncFieldValid(form.campaignsPerDay, CAMPAIGNS_PER_DAY_MIN, CAMPAIGNS_PER_DAY_MAX);
     const retentionValid =
         form !== null &&
         RETENTION_FIELDS.every((f) => syncFieldValid(form.retention[f.key], f.min, RETENTION_MAX_DAYS));
@@ -768,6 +790,12 @@ export function SettingsTab({ onDirtyChange, onSwitchTab }: SettingsTabProps) {
             );
             return;
         }
+        if (!campaignsPerDayValid) {
+            toast.error(
+                `New campaigns per day must be a whole number between ${CAMPAIGNS_PER_DAY_MIN} and ${CAMPAIGNS_PER_DAY_MAX.toLocaleString()}`,
+            );
+            return;
+        }
         if (!retentionValid) {
             toast.error(
                 `Every retention window must be a whole number of days up to ${RETENTION_MAX_DAYS.toLocaleString()}, and not below the floor shown under it`,
@@ -813,6 +841,10 @@ export function SettingsTab({ onDirtyChange, onSwitchTab }: SettingsTabProps) {
                 full_check_min_minutes: Number(form.sync.fullCheckMin),
                 full_check_max_minutes: Number(form.sync.fullCheckMax),
             },
+            // Sent only when edited, so a save never writes back the fallback an older backend showed.
+            ...(server && form.campaignsPerDay !== String(server.campaigns?.daily_new_per_org ?? CAMPAIGNS_PER_DAY_DEFAULT)
+                ? { campaigns: { daily_new_per_org: Number(form.campaignsPerDay) } }
+                : {}),
             retention: {
                 engagement_event_days: Number(form.retention.engagementDays),
                 form_event_days: Number(form.retention.formDays),
@@ -860,6 +892,8 @@ export function SettingsTab({ onDirtyChange, onSwitchTab }: SettingsTabProps) {
             },
             store: {
                 mailbox_monthly_micros: dollarsToMicros(form.store.mailboxMonthly),
+                mailbox_agency_micros: dollarsToMicros(form.store.mailboxAgency),
+                mailbox_agency_pro_micros: dollarsToMicros(form.store.mailboxAgencyPro),
                 domain_markup_percent: Number(form.store.markupPercent),
                 domain_markup_fixed_micros: dollarsToMicros(form.store.markupFixed),
                 mailbox_bill_lead_days: Number(form.store.billLead),
@@ -994,6 +1028,22 @@ export function SettingsTab({ onDirtyChange, onSwitchTab }: SettingsTabProps) {
                                 }
                             />
                         ))}
+                    </SettingsGroup>
+
+                    <SettingsGroup
+                        title="Campaigns"
+                        description="How fast a workspace may create campaigns. The ceiling applies to every organization on this instance alike; no organization override raises it. Sending is still bounded by each mailbox's daily limit, warmup and the organization's daily send cap, so this only decides how finely the same volume can be split."
+                    >
+                        <NumberRow
+                            id="campaigns-per-day"
+                            label="New campaigns per organization per day"
+                            help="Counted per UTC day, including duplicates and copies from another workspace. An import from another tool has its own cap and does not count."
+                            range={`Between ${CAMPAIGNS_PER_DAY_MIN} and ${CAMPAIGNS_PER_DAY_MAX.toLocaleString()}. Default ${CAMPAIGNS_PER_DAY_DEFAULT}.`}
+                            value={form.campaignsPerDay}
+                            onChange={(v) => setForm({ ...form, campaignsPerDay: v })}
+                            valid={campaignsPerDayValid}
+                            error={`Enter a whole number between ${CAMPAIGNS_PER_DAY_MIN} and ${CAMPAIGNS_PER_DAY_MAX.toLocaleString()}.`}
+                        />
                     </SettingsGroup>
 
                     <SettingsGroup
@@ -1389,11 +1439,33 @@ function StorePricingGroup({
             <NumberRow
                 id="store-mailbox-monthly"
                 label="Mailbox price ($ per month)"
-                help="What one mailbox costs each month, Google or Microsoft alike."
+                help="What one mailbox costs each month, Google or Microsoft alike, on every plan except the agency plans."
                 range={`Between $0 and $${STORE_USD_MAX}.`}
                 value={store.mailboxMonthly}
                 onChange={(v) => onChange({ ...store, mailboxMonthly: v })}
                 valid={dollarsValid(store.mailboxMonthly, STORE_USD_MAX)}
+                error={`Enter a dollar amount between 0 and ${STORE_USD_MAX}.`}
+                inputMode="decimal"
+            />
+            <NumberRow
+                id="store-mailbox-agency"
+                label="Mailbox price on Agency ($ per month)"
+                help="The same price for workspaces on the Agency plan, and the client workspaces of an Agency. A mailbox held at one of these three prices moves to its plan's price at the next monthly bill."
+                range={`Between $0 and $${STORE_USD_MAX}.`}
+                value={store.mailboxAgency}
+                onChange={(v) => onChange({ ...store, mailboxAgency: v })}
+                valid={dollarsValid(store.mailboxAgency, STORE_USD_MAX)}
+                error={`Enter a dollar amount between 0 and ${STORE_USD_MAX}.`}
+                inputMode="decimal"
+            />
+            <NumberRow
+                id="store-mailbox-agency-pro"
+                label="Mailbox price on Agency Pro ($ per month)"
+                help="The same price for workspaces on the Agency Pro plan, and the client workspaces of an Agency Pro."
+                range={`Between $0 and $${STORE_USD_MAX}.`}
+                value={store.mailboxAgencyPro}
+                onChange={(v) => onChange({ ...store, mailboxAgencyPro: v })}
+                valid={dollarsValid(store.mailboxAgencyPro, STORE_USD_MAX)}
                 error={`Enter a dollar amount between 0 and ${STORE_USD_MAX}.`}
                 inputMode="decimal"
             />

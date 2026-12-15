@@ -189,7 +189,7 @@ const CAMPAIGN_SELECT = `id, name, description, status,
 		  utm_tracking, utm_source, utm_medium, utm_campaign,
 		  unsubscribe_mode,
 		  continuous, idle_since, stop_on_meeting,
-		  follow_up_sender, timezone_mode, warmup_graduation, review_leads`
+		  follow_up_sender, timezone_mode, warmup_graduation, review_leads, stop_on_company_reply`
 
 func getCampaign(rows db.Scannable, campaign *models.Campaign, extra ...any) error {
 	var dest []any = []any{
@@ -211,7 +211,7 @@ func getCampaign(rows db.Scannable, campaign *models.Campaign, extra ...any) err
 		&campaign.UTMTracking, &campaign.UTMSource, &campaign.UTMMedium, &campaign.UTMCampaign,
 		&campaign.UnsubscribeMode,
 		&campaign.Continuous, &campaign.IdleSince, &campaign.StopOnMeeting,
-		&campaign.FollowUpSender, &campaign.TimezoneMode, &campaign.WarmupGraduation, &campaign.ReviewLeads,
+		&campaign.FollowUpSender, &campaign.TimezoneMode, &campaign.WarmupGraduation, &campaign.ReviewLeads, &campaign.StopOnCompanyReply,
 	}
 	dest = append(dest, extra...)
 	return rows.Scan(
@@ -238,7 +238,7 @@ const CAMPAIGN_SELECT_FULL = `
 	c.utm_tracking, c.utm_source, c.utm_medium, c.utm_campaign,
 	c.unsubscribe_mode,
 	c.continuous, c.idle_since, c.stop_on_meeting,
-	c.follow_up_sender, c.timezone_mode, c.warmup_graduation, c.review_leads,
+	c.follow_up_sender, c.timezone_mode, c.warmup_graduation, c.review_leads, c.stop_on_company_reply,
 	COALESCE(array_agg(cet.tag_id) FILTER (WHERE cet.tag_id IS NOT NULL), '{}') AS email_tag_ids,
 	COALESCE(array_agg(cec.folder_id) FILTER (WHERE cec.folder_id IS NOT NULL), '{}') AS email_folder_ids
 `
@@ -545,6 +545,7 @@ func (r *campaignRepository) Create(ctx context.Context, userID string, orgID *u
 			utm_tracking, utm_source, utm_medium, utm_campaign,
 			unsubscribe_mode, continuous, entry_delay_minutes,
 			stop_on_meeting, follow_up_sender, timezone_mode, warmup_graduation,
+			stop_on_company_reply,
 			created_at, updated_at
 		) VALUES (
 			gen_random_uuid(), $1, $2, $3, $4,
@@ -559,6 +560,7 @@ func (r *campaignRepository) Create(ctx context.Context, userID string, orgID *u
 			$31, $32, $33, $34,
 			$35, $36, $37,
 			$38, $39, $40, $41,
+			$42,
 			NOW(), NOW()
 		)
 		RETURNING %s
@@ -606,6 +608,7 @@ func (r *campaignRepository) Create(ctx context.Context, userID string, orgID *u
 		followUpSender,     // $39
 		timezoneMode,       // $40
 		warmupGraduation,   // $41
+		data.StopOnCompanyReply != nil && *data.StopOnCompanyReply, // $42
 	}
 
 	row := tx.QueryRow(ctx, insertSQL, params...)
@@ -1051,6 +1054,11 @@ func (r *campaignRepository) Update(ctx context.Context, orgID, campaignID strin
 	if data.StopOnMeeting != nil {
 		setClauses = append(setClauses, fmt.Sprintf("%s = $%d", "stop_on_meeting", argPos))
 		args = append(args, *data.StopOnMeeting)
+		argPos++
+	}
+	if data.StopOnCompanyReply != nil {
+		setClauses = append(setClauses, fmt.Sprintf("%s = $%d", "stop_on_company_reply", argPos))
+		args = append(args, *data.StopOnCompanyReply)
 		argPos++
 	}
 	if data.OpenTracking != nil {
@@ -1545,7 +1553,7 @@ func (r *campaignRepository) GetByID(ctx context.Context, campaignID uuid.UUID) 
 		&campaign.UTMTracking, &campaign.UTMSource, &campaign.UTMMedium, &campaign.UTMCampaign,
 		&campaign.UnsubscribeMode,
 		&campaign.Continuous, &campaign.IdleSince, &campaign.StopOnMeeting,
-		&campaign.FollowUpSender, &campaign.TimezoneMode, &campaign.WarmupGraduation, &campaign.ReviewLeads,
+		&campaign.FollowUpSender, &campaign.TimezoneMode, &campaign.WarmupGraduation, &campaign.ReviewLeads, &campaign.StopOnCompanyReply,
 		&campaign.EmailTags, &campaign.Folders,
 	)
 	if err != nil {
@@ -1684,15 +1692,46 @@ func (r *campaignRepository) UpdateStatus(ctx context.Context, campaignID uuid.U
 	return err
 }
 
+// ErrCampaignSendsSettling refuses to close a campaign one of whose sends was
+// walked back within config.CampaignCompletionSettleSeconds.
+var ErrCampaignSendsSettling = errors.New("a campaign send was walked back moments ago; the campaign is not finished yet")
+
 // MarkCompleted is the compare-and-swap form of active -> completed, so
-// concurrent completers can tell which one closed the campaign.
+// concurrent completers can tell which one closed the campaign. It takes the
+// campaign row lock a release takes before reopening, then refuses while a
+// recent walk-back may have given a step back after the caller read it as sent.
 func (r *campaignRepository) MarkCompleted(ctx context.Context, campaignID uuid.UUID) (bool, error) {
-	query := `UPDATE campaigns SET status = 'completed', idle_since = NULL, updated_at = NOW() WHERE id = $1 AND status = 'active'`
-	tag, err := resultDB(ctx, r.DB).Exec(ctx, query, campaignID)
+	tx, err := beginResultTx(ctx, r.DB)
 	if err != nil {
 		return false, err
 	}
-	return tag.RowsAffected() == 1, nil
+	defer func() { _ = tx.Rollback(ctx) }()
+	var active bool
+	if err = tx.QueryRow(ctx, `SELECT status = 'active' FROM campaigns WHERE id = $1 FOR NO KEY UPDATE`, campaignID).Scan(&active); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !active {
+		return false, nil
+	}
+	var settling bool
+	if err = tx.QueryRow(ctx, `
+		SELECT EXISTS (
+		  SELECT 1 FROM campaign_tasks ct JOIN tasks t ON t.id = ct.task_id
+		  WHERE ct.campaign_id = $1 AND ct.contact_id IS NOT NULL
+		    AND t.send_released_at > NOW() - make_interval(secs => $2)
+		)`, campaignID, config.CampaignCompletionSettleSeconds).Scan(&settling); err != nil {
+		return false, err
+	}
+	if settling {
+		return false, ErrCampaignSendsSettling
+	}
+	if _, err = tx.Exec(ctx, `UPDATE campaigns SET status = 'completed', idle_since = NULL, updated_at = NOW() WHERE id = $1`, campaignID); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
 }
 
 // StartCampaign sets campaign status to active and updates last_status_change_at.
@@ -2519,7 +2558,12 @@ func (r *campaignRepository) DecrementCampaignDailySend(ctx context.Context, cam
 // completed state is touched: a paused campaign stays paused and picks the
 // retry up when it is resumed.
 func (r *campaignRepository) ReopenAfterSendFailure(ctx context.Context, campaignID uuid.UUID) (bool, error) {
-	tag, err := resultDB(ctx, r.DB).Exec(ctx, `
+	db := resultDB(ctx, r.DB)
+	// Held to the failure's commit, so a MarkCompleted waiting on it sees the walk-back and one that won is reopened.
+	if _, err := db.Exec(ctx, `SELECT 1 FROM campaigns WHERE id = $1 FOR NO KEY UPDATE`, campaignID); err != nil {
+		return false, err
+	}
+	tag, err := db.Exec(ctx, `
 		UPDATE campaigns
 		SET status = 'active', last_status_change_at = NOW(), updated_at = NOW()
 		WHERE id = $1 AND status = 'completed'

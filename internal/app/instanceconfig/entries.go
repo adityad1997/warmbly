@@ -175,7 +175,7 @@ var table = []Entry{
 	},
 	{
 		Key: "SEARCH_PROVIDER", Group: GroupDeployment, RuntimeChangeable: ChangeBootOnly,
-		Effect:     "Web search for the assistant, research and the lead finder: serper, searxng, ddgs, jina, brave or tavily, comma-separated to fall back in order. Empty runs without it.",
+		Effect:     "Web search for the assistant, research and the lead finder: serper, searxng, ddgs, jina, brave, tavily or keenable, comma-separated to fall back in order. Empty runs without it.",
 		DocsAnchor: docsAI,
 		Resolve:    envValue("SEARCH_PROVIDER"),
 	},
@@ -973,6 +973,18 @@ var table = []Entry{
 		Effect:     "A path to the same service account key, read when GOOGLE_WORKSPACE_DELEGATION_KEY is unset.",
 		DocsAnchor: docsWorkers,
 		Resolve:    envValue("GOOGLE_WORKSPACE_DELEGATION_KEY_FILE"),
+	},
+	{
+		Key: "GOOGLE_WORKSPACE_GRANT_KEY", Group: GroupWorkers, RuntimeChangeable: ChangeBootOnly,
+		Effect:     "A Google Cloud service account key (JSON) that new Google Workspace domain grants are made with. Every grant tries it first and falls back to GOOGLE_WORKSPACE_DELEGATION_KEY. Unset takes no new Google grants.",
+		DocsAnchor: docsWorkers,
+		Resolve:    envValue("GOOGLE_WORKSPACE_GRANT_KEY"),
+	},
+	{
+		Key: "GOOGLE_WORKSPACE_GRANT_KEY_FILE", Group: GroupWorkers, RuntimeChangeable: ChangeBootOnly,
+		Effect:     "A path to the same service account key, read when GOOGLE_WORKSPACE_GRANT_KEY is unset.",
+		DocsAnchor: docsWorkers,
+		Resolve:    envValue("GOOGLE_WORKSPACE_GRANT_KEY_FILE"),
 	},
 	{
 		Key: "MAILHOST_ISPDB", Group: GroupWorkers, RuntimeChangeable: ChangeBootOnly,

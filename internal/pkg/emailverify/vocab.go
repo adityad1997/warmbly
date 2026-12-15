@@ -22,6 +22,15 @@ var vocabularies = map[string]map[string]ExternalVerdict{
 		"risky":         {Status: StatusRisky},
 		"unknown":       {Status: StatusUnknown},
 	},
+	ProviderMailVeri: {
+		"valid":       {Status: StatusValid},
+		"invalid":     {Status: StatusInvalid},
+		"disposable":  {Status: StatusInvalid, SubStatus: SubStatusDisposable},
+		"roleaccount": {Status: StatusRisky, SubStatus: SubStatusRole},
+		"catchall":    {Status: StatusRisky, SubStatus: SubStatusCatchAll},
+		"fullinbox":   {Status: StatusRisky, SubStatus: SubStatusMailboxFull},
+		"unknown":     {Status: StatusUnknown},
+	},
 	ProviderMillionVerifier: {
 		"ok":         {Status: StatusValid},
 		"good":       {Status: StatusValid},
@@ -32,18 +41,6 @@ var vocabularies = map[string]map[string]ExternalVerdict{
 		"invalid":    {Status: StatusInvalid},
 		"bad":        {Status: StatusInvalid},
 		"risky":      {Status: StatusRisky},
-	},
-	ProviderReoon: {
-		"safe":        {Status: StatusValid},
-		"valid":       {Status: StatusValid},
-		"catchall":    {Status: StatusRisky, SubStatus: SubStatusCatchAll},
-		"roleaccount": {Status: StatusRisky, SubStatus: SubStatusRole},
-		"inboxfull":   {Status: StatusRisky, SubStatus: SubStatusMailboxFull},
-		"invalid":     {Status: StatusInvalid},
-		"disabled":    {Status: StatusInvalid},
-		"disposable":  {Status: StatusInvalid, SubStatus: SubStatusDisposable},
-		"spamtrap":    {Status: StatusInvalid, SubStatus: SubStatusSpamTrap},
-		"unknown":     {Status: StatusUnknown},
 	},
 	"zerobounce": {
 		"valid":       {Status: StatusValid},
@@ -145,16 +142,16 @@ var vocabularies = map[string]map[string]ExternalVerdict{
 // vocabProviderOrder decides which provider wins when several recognise every
 // value. Specific vocabularies first; the generic one last.
 var vocabProviderOrder = []string{
-	"zerobounce", ProviderMillionVerifier, ProviderReoon, "neverbounce", "emaillistverify",
-	"debounce", "bouncer", "kickbox", "emailable", "clearout", ProviderCleanMyList, ProviderBuiltin,
+	"zerobounce", ProviderMillionVerifier, "neverbounce", "emaillistverify",
+	"debounce", "bouncer", "kickbox", "emailable", "clearout", ProviderMailVeri, ProviderCleanMyList, ProviderBuiltin,
 }
 
 // vocabProviderAliases maps how a provider is written in a column header to
 // its vocabulary key.
 var vocabProviderAliases = map[string]string{
 	"cleanmylist":     ProviderCleanMyList,
+	"mailveri":        ProviderMailVeri,
 	"millionverifier": ProviderMillionVerifier, "mv": ProviderMillionVerifier,
-	"reoon": ProviderReoon, "reoonemailverifier": ProviderReoon,
 	"zerobounce": "zerobounce", "zb": "zerobounce",
 	"neverbounce": "neverbounce", "nb": "neverbounce",
 	"bouncer": "bouncer", "usebouncer": "bouncer",
@@ -171,7 +168,7 @@ var providerLabels = map[string]string{
 	ProviderBuiltin:         "Warmbly's built-in check",
 	ProviderMillionVerifier: "MillionVerifier",
 	ProviderCleanMyList:     "CleanMyList",
-	ProviderReoon:           "Reoon",
+	ProviderMailVeri:        "MailVeri",
 	"zerobounce":            "ZeroBounce",
 	"neverbounce":           "NeverBounce",
 	"bouncer":               "Bouncer",

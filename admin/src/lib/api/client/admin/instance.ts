@@ -125,6 +125,12 @@ export interface InstanceSettings {
         full_check_min_minutes?: number;
         full_check_max_minutes?: number;
     };
+    // Campaigns one organization may create per UTC day, duplicates and copies
+    // included. Instance-wide, never per organization. Optional so an older
+    // backend that does not send the section reads as the compiled 20.
+    campaigns?: {
+        daily_new_per_org: number;
+    };
     // How long event-level history is kept. Every window bounds personal data:
     // opens and clicks carry a client, a device and a location, funnel events
     // carry a visitor's path, and the audit trail carries IP addresses, user
@@ -221,8 +227,12 @@ export interface InstanceSettings {
 }
 
 export interface StoreSettings {
-    /** What a workspace pays per mailbox per month, any provider, in micro-USD. */
+    /** What a workspace pays per mailbox per month, any provider, on every plan but the agency ones, in micro-USD. */
     mailbox_monthly_micros: number;
+    /** The same price on the Agency plan and its client workspaces. Absent from an older backend. */
+    mailbox_agency_micros?: number;
+    /** The same price on the Agency Pro plan and its client workspaces. */
+    mailbox_agency_pro_micros?: number;
     /** Added to the wholesale domain price, as a whole percent. */
     domain_markup_percent: number;
     /** Added to every domain price after the percent, in micro-USD. */

@@ -381,6 +381,8 @@ func Run(
 	// The development simulator's stand-in for GraphKit's link page; not found anywhere else.
 	v1.GET("/social/sandbox/link/:session", m.PublicIPRateLimitMiddleware(), h.SocialSandboxLink)
 	v1.POST("/social/sandbox/link/:session", m.PublicIPRateLimitMiddleware(), h.SocialSandboxLink)
+	v1.GET("/emails/vendors/graphkit/sandbox/link/:session", m.PublicIPRateLimitMiddleware(), h.GraphKitVendorSandboxLink)
+	v1.POST("/emails/vendors/graphkit/sandbox/link/:session", m.PublicIPRateLimitMiddleware(), h.GraphKitVendorSandboxLink)
 
 	// The branded dashboard on a verified agency portal domain: its brand, and the challenge its sign-in embeds.
 	v1.GET("/auth/portal", m.PublicIPRateLimitMiddleware(), h.PortalInfo)
@@ -637,6 +639,7 @@ func Run(
 				emails.POST("/bulk/delete", m.RequireAccess(models.PermManageEmails, models.APIPermWriteEmails), h.BulkDeleteEmails)
 				emails.POST("/bulk/warmup", m.RequireAccess(models.PermManageEmails, models.APIPermWriteEmails), h.BulkWarmupEmails)
 				emails.POST("/bulk/status", m.RequireAccess(models.PermManageEmails, models.APIPermWriteEmails), h.BulkStatusEmails)
+				emails.POST("/bulk/update", m.RequireAccess(models.PermManageEmails, models.APIPermWriteEmails), h.BulkUpdateEmails)
 				// Partnership tools: connecting mailboxes with their credentials, sign-in links and the workspace's own OAuth apps.
 				emails.POST("/connect/smtp-imap", m.RequireOrganization(), m.RequireAccess(models.PermManageEmails, models.APIPermConnectEmails), h.ConnectMailboxSMTP)
 				emails.POST("/connect/smtp-imap/bulk", m.RequireOrganization(), m.RequireAccess(models.PermManageEmails, models.APIPermConnectEmails), h.ConnectMailboxSMTPBulk)
@@ -656,6 +659,13 @@ func Run(
 				emails.GET("/client-links", m.RequireOrganization(), m.RequireAccess(models.PermManageEmails, models.APIPermReadEmails), h.ListConnectLinks)
 				emails.GET("/client-links/:id/uses", m.RequireOrganization(), m.RequireAccess(models.PermManageEmails, models.APIPermReadEmails), h.ListConnectLinkUses)
 				emails.POST("/client-links/:id/revoke", m.RequireOrganization(), m.RequireAccess(models.PermManageEmails, models.APIPermWriteEmails), h.RevokeConnectLink)
+				// Importing from a saved inbox vendor connection takes no credential: each password is read from the vendor.
+				vendorImports := []gin.HandlerFunc{m.RequireOrganization(), m.RequireAccess(models.PermManageEmails, models.APIPermWriteEmails), h.RefuseMailboxLimitedKey()}
+				emails.GET("/vendors", append(vendorImports, h.ListMailboxVendors)...)
+				emails.GET("/vendors/:id/mailboxes", append(vendorImports, h.ListMailboxVendorMailboxes)...)
+				emails.POST("/vendors/:id/import", append(vendorImports, h.ImportMailboxVendorMailboxes)...)
+				emails.GET("/imports", append(vendorImports, h.ListMailboxImports)...)
+				emails.GET("/imports/:id/rows", append(vendorImports, h.ListMailboxImportRows)...)
 				emails.GET("/:id/track", m.RequireAccess(models.PermViewCampaigns, models.APIPermReadEmails), middleware.RequireEmailAccountParam("id"), h.GetEmailTrackingDomain)
 				emails.PATCH("/:id/track", m.RequireAccess(models.PermManageEmails, models.APIPermWriteEmails), middleware.RequireEmailAccountParam("id"), h.UpdateEmailTrackingDomain)
 				emails.PATCH("/:id/direct-tracking", m.RequireAccess(models.PermManageEmails, models.APIPermWriteEmails), middleware.RequireEmailAccountParam("id"), h.UpdateEmailDirectTracking)
@@ -676,6 +686,7 @@ func Run(
 				// and warmup gate, so a read-only key must not reach it.
 				emails.POST("/:id/auth-check", m.RequireAccess(models.PermManageEmails, models.APIPermWriteEmails), middleware.RequireEmailAccountParam("id"), h.RefreshEmailAuthCheck)
 				emails.GET("/:id/sync", m.RequireAccess(models.PermViewCampaigns, models.APIPermReadEmails), middleware.RequireEmailAccountParam("id"), h.GetEmailSync)
+				emails.GET("/:id/signin", m.RequireOrganization(), m.RequireAccess(models.PermManageEmails, models.APIPermReadEmails), middleware.RequireEmailAccountParam("id"), h.GetEmailSignin)
 				emails.PUT("/:id/sync", m.RequireAccess(models.PermManageEmails, models.APIPermWriteEmails), middleware.RequireEmailAccountParam("id"), h.UpdateEmailSync)
 				emails.GET("/:id/certificates", m.RequireAccess(models.PermViewCampaigns, models.APIPermReadEmails), middleware.RequireEmailAccountParam("id"), h.GetEmailCertificates)
 				// Which addresses the provider will let this mailbox send as,
@@ -724,43 +735,51 @@ func Run(
 				onboardingEmails.POST("/app-password/:id", m.RequireOrganization(), m.RequirePermission(models.PermManageEmails), h.SwitchEmailToAppPassword)
 			}
 
-			// Mailbox imports carry passwords, so like onboarding they are
-			// session-only; they connect workspace assets, so they sit behind
-			// manage-emails.
-			mailboxImports := jwtOnly.Group("/emails/imports")
-			mailboxImports.Use(m.RequireOrganization(), m.RequirePermission(models.PermManageEmails), m.RateLimitMiddleware(models.RateLimitWrite))
+			// Mailbox imports and administrator grants, for a session, an API key or an OAuth app.
+			// Anything that hands Warmbly a credential or connects mailboxes takes CONNECT_EMAILS;
+			// they reach the whole workspace, so a key held to some mailboxes is refused.
+			sourceRead := m.RequireAccess(models.PermManageEmails, models.APIPermReadEmails)
+			sourceWrite := m.RequireAccess(models.PermManageEmails, models.APIPermWriteEmails)
+			sourceConnect := m.RequireAccess(models.PermManageEmails, models.APIPermConnectEmails)
+			mailboxImports := protected.Group("/emails/imports")
+			mailboxImports.Use(m.RequireOrganization(), h.RefuseMailboxLimitedKey(), m.RateLimitMiddleware(models.RateLimitWrite))
 			{
-				mailboxImports.POST("/preview", h.PreviewMailboxImport)
-				mailboxImports.POST("", h.CreateMailboxImport)
-				mailboxImports.GET("", h.ListMailboxImports)
-				mailboxImports.GET("/:id", h.GetMailboxImport)
-				mailboxImports.GET("/:id/rows", h.ListMailboxImportRows)
-				mailboxImports.PATCH("/:id/rows/:line", h.FixMailboxImportRow)
-				mailboxImports.POST("/:id/retry", h.RetryMailboxImport)
-				mailboxImports.POST("/:id/cancel", h.CancelMailboxImport)
-				mailboxImports.POST("/:id/dismiss", h.DismissMailboxImport)
-				mailboxImports.GET("/:id/failed.csv", h.DownloadMailboxImportFailures)
+				mailboxImports.POST("/preview", sourceConnect, h.PreviewMailboxImport)
+				mailboxImports.POST("", sourceConnect, h.CreateMailboxImport)
+				mailboxImports.GET("/:id", sourceRead, h.GetMailboxImport)
+				mailboxImports.PATCH("/:id/rows/:line", sourceConnect, h.FixMailboxImportRow)
+				mailboxImports.POST("/:id/retry", sourceWrite, h.RetryMailboxImport)
+				mailboxImports.POST("/:id/cancel", sourceWrite, h.CancelMailboxImport)
+				mailboxImports.POST("/:id/dismiss", sourceWrite, h.DismissMailboxImport)
 			}
+			// The failed rows file repeats every uploaded column, passwords included.
+			jwtOnly.GET("/emails/imports/:id/failed.csv", m.RequireOrganization(), m.RequirePermission(models.PermManageEmails),
+				m.RateLimitMiddleware(models.RateLimitWrite), h.DownloadMailboxImportFailures)
 
-			// Administrator grants over whole Google Workspace domains and
-			// Microsoft 365 tenants. Session-only and manage-emails, like imports.
-			mailboxGrants := jwtOnly.Group("/emails/grants")
-			mailboxGrants.Use(m.RequireOrganization(), m.RequirePermission(models.PermManageEmails), m.RateLimitMiddleware(models.RateLimitWrite))
+			// Administrator grants over whole Google Workspace domains and Microsoft 365 tenants.
+			// A grant reaches a whole domain's mail, so recording, removing and using one needs a
+			// recent sign-in from a session.
+			mailboxGrants := protected.Group("/emails/grants")
+			mailboxGrants.Use(m.RequireOrganization(), h.RefuseMailboxLimitedKey(), m.RateLimitMiddleware(models.RateLimitWrite))
 			{
-				mailboxGrants.GET("/config", h.GetMailboxGrantConfig)
-				mailboxGrants.GET("", h.ListMailboxGrants)
-				mailboxGrants.GET("/migration", h.GetSigninMigration)
-				// A grant reaches a whole domain's mail, so recording, removing and
-				// using one needs a recent sign-in.
-				mailboxGrants.POST("/google/start", h.RefuseOnPartnership, h.StartGoogleMailboxGrant)
-				mailboxGrants.POST("/google/finish", middleware.RequireFreshAuth(), h.FinishGoogleMailboxGrant)
-				mailboxGrants.POST("/microsoft/start", h.RefuseOnPartnership, h.StartMicrosoftMailboxGrant)
-				mailboxGrants.POST("/microsoft/finish", middleware.RequireFreshAuth(), h.FinishMicrosoftMailboxGrant)
-				mailboxGrants.GET("/:id", h.GetMailboxGrant)
-				mailboxGrants.POST("/:id/check", h.CheckMailboxGrant)
-				mailboxGrants.DELETE("/:id", middleware.RequireFreshAuth(), h.DeleteMailboxGrant)
-				mailboxGrants.GET("/:id/users", h.ListMailboxGrantUsers)
-				mailboxGrants.POST("/:id/connect", middleware.RequireFreshAuth(), h.RefuseOnPartnership, h.ConnectMailboxGrantUsers)
+				mailboxGrants.GET("/config", sourceRead, h.GetMailboxGrantConfig)
+				mailboxGrants.GET("", sourceRead, h.ListMailboxGrants)
+				mailboxGrants.GET("/migration", sourceRead, h.GetSigninMigration)
+				mailboxGrants.POST("/google/start", sourceConnect, h.RefuseOnPartnership, h.StartGoogleMailboxGrant)
+				mailboxGrants.POST("/google/finish", sourceConnect, middleware.RequireFreshAuth(), h.FinishGoogleMailboxGrant)
+				mailboxGrants.POST("/microsoft/consent-links", sourceConnect, h.RefuseOnPartnership, h.CreateMicrosoftConsentLink)
+				mailboxGrants.GET("/:id", sourceRead, h.GetMailboxGrant)
+				mailboxGrants.POST("/:id/check", sourceWrite, h.CheckMailboxGrant)
+				mailboxGrants.DELETE("/:id", sourceWrite, middleware.RequireFreshAuth(), h.DeleteMailboxGrant)
+				mailboxGrants.GET("/:id/users", sourceRead, h.ListMailboxGrantUsers)
+				mailboxGrants.POST("/:id/connect", sourceConnect, middleware.RequireFreshAuth(), h.RefuseOnPartnership, h.ConnectMailboxGrantUsers)
+			}
+			// The dashboard's consent lands back on the dashboard, which finishes it with the code.
+			mailboxGrantsSession := jwtOnly.Group("/emails/grants")
+			mailboxGrantsSession.Use(m.RequireOrganization(), m.RequirePermission(models.PermManageEmails), m.RateLimitMiddleware(models.RateLimitWrite))
+			{
+				mailboxGrantsSession.POST("/microsoft/start", h.RefuseOnPartnership, h.StartMicrosoftMailboxGrant)
+				mailboxGrantsSession.POST("/microsoft/finish", middleware.RequireFreshAuth(), h.FinishMicrosoftMailboxGrant)
 			}
 
 			// Domains and mailboxes bought through the instance's GraphKit account, for a
@@ -788,6 +807,13 @@ func Run(
 				storeRoutes.POST("/domains/:id/renew", manage, billing, middleware.RequireFreshAuth(), h.RenewStoreDomain)
 				// Domains registered elsewhere, and DNS records on any store domain. Nothing here is charged.
 				storeRoutes.POST("/domains/connect", manage, h.ConnectStoreDomain)
+				storeRoutes.GET("/domains/lookup", manage, h.LookupStoreDomain)
+				storeRoutes.POST("/domains/:id/connection", manage, h.ChangeStoreDomainConnection)
+				// The workspace's Cloudflare accounts, where Warmbly writes a connected domain's records itself.
+				storeRoutes.GET("/cloudflare-accounts", manage, h.ListStoreCloudflareAccounts)
+				storeRoutes.POST("/cloudflare-accounts", manage, h.ConnectStoreCloudflareAccount)
+				storeRoutes.POST("/cloudflare-accounts/sign-in", manage, h.StartStoreCloudflareSignIn)
+				storeRoutes.DELETE("/cloudflare-accounts/:id", manage, h.DisconnectStoreCloudflareAccount)
 				storeRoutes.POST("/domains/:id/connection/check", manage, h.CheckStoreDomainConnection)
 				storeRoutes.POST("/domains/:id/connection/regenerate", manage, h.RegenerateStoreDomainConnection)
 				storeRoutes.DELETE("/domains/:id", manage, h.RemoveStoreDomain)
@@ -884,39 +910,43 @@ func Run(
 				socialSecrets.POST("/connections/:session/answer", manage, h.SocialConnectionAnswer)
 			}
 
-			// Sending domains: tracking host per domain and the bare-domain redirect.
-			sendingDomains := jwtOnly.Group("/emails/domains")
-			sendingDomains.Use(m.RequireOrganization(), m.RequirePermission(models.PermManageEmails), m.RateLimitMiddleware(models.RateLimitWrite))
+			// Sending domains: tracking host per domain and the bare-domain redirect. A setting
+			// covers every mailbox on the domain, so a key held to some mailboxes is refused.
+			sendingDomains := protected.Group("/emails/domains")
+			sendingDomains.Use(m.RequireOrganization(), h.RefuseMailboxLimitedKey(), m.RateLimitMiddleware(models.RateLimitWrite))
 			{
-				sendingDomains.GET("", h.ListSendingDomains)
-				sendingDomains.POST("/bulk", h.BulkDomainSetup)
-				sendingDomains.GET("/:domain/tracking-suggestion", h.GetTrackingSuggestion)
-				sendingDomains.PUT("/:domain/tracking", h.SetDomainTracking)
-				sendingDomains.PUT("/:domain/redirect", h.SetDomainRedirect)
-				sendingDomains.POST("/:domain/redirect/verify", h.VerifyDomainRedirect)
-				sendingDomains.POST("/:domain/redirect/website", h.VerifyRedirectWebsite)
-				sendingDomains.DELETE("/:domain/redirect", h.DeleteDomainRedirect)
-				sendingDomains.PUT("/:domain/vendor-forwarding", h.SetDomainVendorForwarding)
-				sendingDomains.POST("/:domain/vendor-tracking", h.SetDomainVendorTracking)
+				sendingDomains.GET("", sourceRead, h.ListSendingDomains)
+				sendingDomains.POST("/bulk", sourceWrite, h.BulkDomainSetup)
+				sendingDomains.GET("/:domain/tracking-suggestion", sourceRead, h.GetTrackingSuggestion)
+				sendingDomains.PUT("/:domain/tracking", sourceWrite, h.SetDomainTracking)
+				sendingDomains.PUT("/:domain/redirect", sourceWrite, h.SetDomainRedirect)
+				sendingDomains.POST("/:domain/redirect/verify", sourceWrite, h.VerifyDomainRedirect)
+				sendingDomains.POST("/:domain/redirect/website", sourceWrite, h.VerifyRedirectWebsite)
+				sendingDomains.DELETE("/:domain/redirect", sourceWrite, h.DeleteDomainRedirect)
+				sendingDomains.PUT("/:domain/vendor-forwarding", sourceWrite, h.SetDomainVendorForwarding)
+				sendingDomains.POST("/:domain/vendor-tracking", sourceWrite, h.SetDomainVendorTracking)
 			}
 
-			// Inbox vendor accounts (InboxKit, Zapmail, ...) the workspace imports from.
-			mailboxVendors := jwtOnly.Group("/emails/vendors")
-			mailboxVendors.Use(m.RequireOrganization(), m.RequirePermission(models.PermManageEmails), m.RateLimitMiddleware(models.RateLimitWrite))
+			// Inbox vendor accounts (InboxKit, Zapmail, ...) the workspace imports from. Saving a
+			// vendor key is handing Warmbly a credential, so it takes CONNECT_EMAILS.
+			mailboxVendors := protected.Group("/emails/vendors")
+			mailboxVendors.Use(m.RequireOrganization(), h.RefuseMailboxLimitedKey(), m.RateLimitMiddleware(models.RateLimitWrite))
 			{
-				mailboxVendors.GET("/catalog", h.ListMailboxVendorCatalog)
-				mailboxVendors.GET("", h.ListMailboxVendors)
-				mailboxVendors.POST("", h.CreateMailboxVendor)
-				mailboxVendors.PATCH("/:id", h.UpdateMailboxVendor)
-				mailboxVendors.DELETE("/:id", h.DeleteMailboxVendor)
-				mailboxVendors.GET("/:id/mailboxes", h.ListMailboxVendorMailboxes)
-				mailboxVendors.POST("/:id/import", h.ImportMailboxVendorMailboxes)
-				mailboxVendors.POST("/:id/reconnect", h.ReconnectMailboxVendorMailboxes)
-				mailboxVendors.GET("/:id/reconnect", h.MailboxVendorReconnectStatus)
+				mailboxVendors.GET("/catalog", sourceRead, h.ListMailboxVendorCatalog)
+				mailboxVendors.POST("", sourceConnect, h.CreateMailboxVendor)
+				mailboxVendors.PUT("/:id/auto-add", sourceWrite, h.SetMailboxVendorAutoAdd)
+				mailboxVendors.PATCH("/:id", sourceConnect, h.UpdateMailboxVendor)
+				mailboxVendors.DELETE("/:id", sourceWrite, h.DeleteMailboxVendor)
+				mailboxVendors.POST("/:id/reconnect", sourceWrite, h.ReconnectMailboxVendorMailboxes)
+				mailboxVendors.GET("/:id/reconnect", sourceWrite, h.MailboxVendorReconnectStatus)
 			}
-			// How one mailbox signs in and what it can switch to; session-only and manage-emails, like the switches themselves.
-			jwtOnly.GET("/emails/:id/signin", m.RequireOrganization(), m.RequirePermission(models.PermManageEmails),
-				m.RateLimitMiddleware(models.RateLimitWrite), middleware.UUIDParams("id"), middleware.RequireEmailAccountParam("id"), h.GetEmailSignin)
+			// GraphKit's link page returns to the dashboard, which completes it.
+			graphKitLink := jwtOnly.Group("/emails/vendors/graphkit/link")
+			graphKitLink.Use(m.RequireOrganization(), m.RequirePermission(models.PermManageEmails), m.RateLimitMiddleware(models.RateLimitWrite))
+			{
+				graphKitLink.POST("", h.StartGraphKitVendorLink)
+				graphKitLink.POST("/complete", h.CompleteGraphKitVendorLink)
+			}
 
 			// Integration OAuth handshake is JWT-only — it writes user-encrypted
 			// provider tokens via the SPA popup flow, same as mailbox onboarding.
@@ -995,6 +1025,10 @@ func Run(
 				campaigns.DELETE("/:id/placement-monitor", m.RequireOrganization(), m.RequireAccess(models.PermSendCampaigns, models.APIPermSendCampaigns), h.DeletePlacementMonitor)
 
 				// Campaign start/stop
+				// Bulk lifecycle: each campaign goes through the single route's checks and answers in its own row.
+				campaigns.POST("/bulk/start", m.RequireOrganization(), m.RequireAccess(models.PermSendCampaigns, models.APIPermSendCampaigns|models.APIPermBulkCampaigns), h.BulkStartCampaigns)
+				campaigns.POST("/bulk/stop", m.RequireOrganization(), m.RequireAccess(models.PermSendCampaigns, models.APIPermSendCampaigns|models.APIPermBulkCampaigns), h.BulkStopCampaigns)
+				campaigns.POST("/bulk/delete", m.RequireOrganization(), m.RequireAccess(models.PermManageCampaigns, models.APIPermWriteCampaigns|models.APIPermBulkCampaigns), h.BulkDeleteCampaigns)
 				campaigns.POST("/:id/start", m.RequireOrganization(), m.RequireAccess(models.PermSendCampaigns, models.APIPermSendCampaigns), h.StartCampaign)
 				campaigns.POST("/:id/stop", m.RequireOrganization(), m.RequireAccess(models.PermSendCampaigns, models.APIPermSendCampaigns), h.StopCampaign)
 				campaigns.GET("/:id/logs", m.RequireAccess(models.PermViewCampaigns, models.APIPermReadCampaigns), h.GetCampaignLogs)
@@ -1030,6 +1064,8 @@ func Run(
 				campaigns.GET("/:id/leads/:contactId/hold", m.RequireOrganization(), m.RequireAccess(models.PermViewCampaigns, models.APIPermReadCampaigns), h.GetCampaignLeadHold)
 				campaigns.POST("/:id/leads/:contactId/pause", m.RequireOrganization(), m.RequireAccess(models.PermManageCampaigns, models.APIPermWriteCampaigns), h.PauseCampaignLead)
 				campaigns.POST("/:id/leads/:contactId/resume", m.RequireOrganization(), m.RequireAccess(models.PermManageCampaigns, models.APIPermWriteCampaigns), h.ResumeCampaignLead)
+				campaigns.POST("/:id/leads/bulk/pause", m.RequireOrganization(), m.RequireAccess(models.PermManageCampaigns, models.APIPermWriteCampaigns|models.APIPermBulkCampaigns), h.BulkPauseCampaignLeads)
+				campaigns.POST("/:id/leads/bulk/resume", m.RequireOrganization(), m.RequireAccess(models.PermManageCampaigns, models.APIPermWriteCampaigns|models.APIPermBulkCampaigns), h.BulkResumeCampaignLeads)
 
 				// Contacts copied on every email to one lead, so colleagues
 				// share one thread. The answers carry contact details, hence
@@ -1056,6 +1092,10 @@ func Run(
 				{
 					sequences.GET("", m.RequireAccess(models.PermViewCampaigns, models.APIPermReadCampaigns), h.GetSequences)
 					sequences.POST("", m.RequireAccess(models.PermManageCampaigns, models.APIPermWriteCampaigns), h.CreateSequence)
+					// Static "reorder" sits beside the ":sid" param route; Gin routes
+					// the static segment first, so /:id/steps/reorder never collides
+					// with /:id/steps/:sid.
+					sequences.PATCH("/reorder", m.RequireAccess(models.PermManageCampaigns, models.APIPermWriteCampaigns), h.ReorderSteps)
 					sequences.PATCH("/:sid", m.RequireAccess(models.PermManageCampaigns, models.APIPermWriteCampaigns), h.UpdateSequence)
 					sequences.DELETE("/:sid", m.RequireAccess(models.PermManageCampaigns, models.APIPermWriteCampaigns), h.DeleteSequence)
 				}
@@ -1588,6 +1628,12 @@ func Run(
 				ap.POST("/enrichments", operate, m.RequireAccess(models.PermManageContacts, models.APIPermBulkContacts), h.StartApolloEnrichment)
 				ap.GET("/enrichments/:runId", read, h.GetApolloEnrichment)
 
+				// CompanyEnrich research spends provider credits; contact enrichment
+				// additionally requires permission to edit the selected contact.
+				ce := integrations.Group("/companyenrich/:id")
+				ce.POST("/query", operate, h.CompanyEnrichQuery)
+				ce.POST("/enrich-contact", operate, m.RequireAccess(models.PermManageContacts, models.APIPermWriteContacts), h.EnrichCompanyEnrichContact)
+
 				// Clay (:id is the connection).
 				cl := integrations.Group("/clay/:id")
 				cl.GET("", read, h.GetClaySettings)
@@ -1671,10 +1717,12 @@ func Run(
 				oauthFlow.POST("/authorize", middleware.RequireFreshAuth(), h.OAuthAuthorize)
 				oauthFlow.GET("/authorized-apps", h.ListAuthorizedApps)
 				oauthFlow.DELETE("/authorized-apps/:id", h.RevokeAuthorizedApp)
+				oauthFlow.DELETE("/authorized-apps/:id/launch", h.RevokeAuthorizedAppLaunch)
 				// Every member's app authorizations, for the people who manage the workspace's credentials.
 				workspaceApps := m.RequireAnyAccess(models.APIPermAPIKeys, models.PermManageAPIKeys, models.PermManageSettings)
 				oauthFlow.GET("/workspace-authorizations", workspaceApps, h.ListWorkspaceAuthorizations)
 				oauthFlow.DELETE("/workspace-authorizations/:id/members/:userId", workspaceApps, h.RevokeWorkspaceAuthorization)
+				oauthFlow.DELETE("/workspace-authorizations/:id/members/:userId/launch", workspaceApps, h.RevokeWorkspaceAuthorizationLaunch)
 			}
 
 			// On-demand Google Sheets -> leads sync (org-scoped). A saved "sync
@@ -1842,6 +1890,35 @@ func Run(
 			// gates them only to avoid being scraped. Cheap to expose to keys.
 			protected.GET("/plans", h.ListPlans)
 			protected.GET("/timezones", h.GetTimezones)
+
+			// Members, roles and invitations, for a session or an API key; no OAuth app holds MANAGE_TEAM.
+			// Changing who can get in needs a recent sign-in from a session, and a key acts only while
+			// the member who created it still manages the team. Ownership and deletion stay session-only.
+			readTeam := m.RequireAccess(0, models.APIPermReadTeam)
+			manageTeam := m.RequireAccess(models.PermManageTeam, models.APIPermManageTeam)
+			teamKeyHolder := m.RequireKeyHolder(models.PermManageTeam)
+			team := protected.Group("/organization")
+			team.Use(m.RequireOrganization(), m.RateLimitMiddleware(models.RateLimitWrite))
+			{
+				team.GET("/members", readTeam, h.GetMembers)
+				team.POST("/members/invite", manageTeam, teamKeyHolder, middleware.RequireFreshAuth(), h.InviteMember)
+				team.PATCH("/members/:id", manageTeam, teamKeyHolder, middleware.RequireFreshAuth(), h.UpdateMemberRole)
+				team.DELETE("/members/:id", manageTeam, teamKeyHolder, middleware.RequireFreshAuth(), h.RemoveMember)
+				// Resource scope: which campaigns, folders and mailboxes a member's role applies to.
+				team.GET("/members/:id/access", manageTeam, teamKeyHolder, h.GetMemberAccess)
+				team.PUT("/members/:id/access", manageTeam, teamKeyHolder, middleware.RequireFreshAuth(), h.SetMemberAccess)
+				team.GET("/access/suggested-senders", manageTeam, teamKeyHolder, h.SuggestAccessSenders)
+
+				// Custom roles: named permission sets assignable to members.
+				team.GET("/roles", readTeam, h.ListOrganizationRoles)
+				team.POST("/roles", manageTeam, teamKeyHolder, middleware.RequireFreshAuth(), h.CreateOrganizationRole)
+				team.PATCH("/roles/:id", manageTeam, teamKeyHolder, middleware.RequireFreshAuth(), h.UpdateOrganizationRole)
+				team.DELETE("/roles/:id", manageTeam, teamKeyHolder, middleware.RequireFreshAuth(), h.DeleteOrganizationRole)
+
+				team.GET("/invitations", manageTeam, teamKeyHolder, h.GetPendingInvitations)
+				team.DELETE("/invitations/:id", manageTeam, teamKeyHolder, h.CancelInvitation)
+				team.GET("/invitations/:id/link", manageTeam, teamKeyHolder, h.GetInvitationLink)
+			}
 		}
 
 		// Sensitive routes below — JWT only. Organization governance, billing,
@@ -1861,25 +1938,6 @@ func Run(
 				org.GET("/current/risk", m.RequireOrganization(), h.GetOrganizationRisk)
 				org.PATCH("/current", m.RequireOrganization(), m.RequirePermission(models.PermManageSettings), h.UpdateOrganization)
 				org.GET("/current/limits", m.RequireOrganization(), h.GetOrganizationLimits)
-
-				org.GET("/members", m.RequireOrganization(), h.GetMembers)
-				org.POST("/members/invite", m.RequireOrganization(), m.RequirePermission(models.PermManageTeam), middleware.RequireFreshAuth(), h.InviteMember)
-				org.PATCH("/members/:id", m.RequireOrganization(), m.RequirePermission(models.PermManageTeam), middleware.RequireFreshAuth(), h.UpdateMemberRole)
-				org.DELETE("/members/:id", m.RequireOrganization(), m.RequirePermission(models.PermManageTeam), middleware.RequireFreshAuth(), h.RemoveMember)
-				// Resource scope: which campaigns, folders and mailboxes a member's role applies to.
-				org.GET("/members/:id/access", m.RequireOrganization(), m.RequirePermission(models.PermManageTeam), h.GetMemberAccess)
-				org.PUT("/members/:id/access", m.RequireOrganization(), m.RequirePermission(models.PermManageTeam), middleware.RequireFreshAuth(), h.SetMemberAccess)
-				org.GET("/access/suggested-senders", m.RequireOrganization(), m.RequirePermission(models.PermManageTeam), h.SuggestAccessSenders)
-
-				// Custom roles: named permission sets assignable to members.
-				org.GET("/roles", m.RequireOrganization(), h.ListOrganizationRoles)
-				org.POST("/roles", m.RequireOrganization(), m.RequirePermission(models.PermManageTeam), middleware.RequireFreshAuth(), h.CreateOrganizationRole)
-				org.PATCH("/roles/:id", m.RequireOrganization(), m.RequirePermission(models.PermManageTeam), middleware.RequireFreshAuth(), h.UpdateOrganizationRole)
-				org.DELETE("/roles/:id", m.RequireOrganization(), m.RequirePermission(models.PermManageTeam), middleware.RequireFreshAuth(), h.DeleteOrganizationRole)
-
-				org.GET("/invitations", m.RequireOrganization(), m.RequirePermission(models.PermManageTeam), h.GetPendingInvitations)
-				org.DELETE("/invitations/:id", m.RequireOrganization(), m.RequirePermission(models.PermManageTeam), h.CancelInvitation)
-				org.GET("/invitations/:id/link", m.RequireOrganization(), m.RequirePermission(models.PermManageTeam), h.GetInvitationLink)
 
 				org.POST("/transfer-ownership", m.RequireOrganization(), m.RequirePermission(models.PermTransferOwnership), middleware.RequireFreshAuth(), h.TransferOwnership)
 				// Owner only (checked in the service): takes the workspace out of its agency.
@@ -2465,6 +2523,8 @@ func Run(
 		adminRoutes.PUT("/store/connection", middleware.RequireAdminPermission(models.AdminPermManageSettings), middleware.RequireFreshAuth(), h.AdminPutStoreConnection)
 		adminRoutes.POST("/store/connection/test", middleware.RequireAdminPermission(models.AdminPermManageSettings), middleware.RequireFreshAuth(), h.AdminTestStoreConnection)
 		adminRoutes.DELETE("/store/connection", middleware.RequireAdminPermission(models.AdminPermManageSettings), middleware.RequireFreshAuth(), h.AdminDeleteStoreConnection)
+		adminRoutes.POST("/store/connection/connect", middleware.RequireAdminPermission(models.AdminPermManageSettings), middleware.RequireFreshAuth(), h.AdminStartStoreConnect)
+		adminRoutes.POST("/store/connection/connect/complete", middleware.RequireAdminPermission(models.AdminPermManageSettings), middleware.RequireFreshAuth(), h.AdminCompleteStoreConnect)
 		// The Store section: instance-wide purchases and health to read, repairs to run. Every action is audited.
 		adminRoutes.GET("/store/health", middleware.RequireAdminPermission(models.AdminPermViewOrganizations), h.AdminStoreHealth)
 		adminRoutes.GET("/store/economics", middleware.RequireAdminPermission(models.AdminPermViewOrganizations), h.AdminStoreEconomics)

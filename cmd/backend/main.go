@@ -60,6 +60,7 @@ import (
 	"github.com/warmbly/warmbly/internal/app/cliauth"
 	"github.com/warmbly/warmbly/internal/app/clientreport"
 	"github.com/warmbly/warmbly/internal/app/cloudlink"
+	"github.com/warmbly/warmbly/internal/app/companyenrich"
 	"github.com/warmbly/warmbly/internal/app/compose"
 	"github.com/warmbly/warmbly/internal/app/connectlink"
 	"github.com/warmbly/warmbly/internal/app/contact"
@@ -439,6 +440,7 @@ func main() {
 	var salesforceServiceForHandler *salesforce.Service
 	var apolloServiceForHandler *apollo.Service
 	var leadFinderServiceForHandler *leadfinder.Service
+	var companyEnrichServiceForHandler *companyenrich.Service
 	var socialServiceForHandler *social.Service
 	var clayServiceForHandler *clay.Service
 
@@ -1058,6 +1060,10 @@ func main() {
 		// Bridge audited mutations to typed customer webhooks (campaign/contact/
 		// template/CRM/team/role/settings/subscription .created/.updated/.deleted).
 		auditService.WireWebhookDispatcher(webhookService)
+		// Grant revocations no member asked for (refresh reuse, the app itself) reach the activity log.
+		if oauthService != nil {
+			oauthService.WireAudit(auditService)
+		}
 
 		// Wire AI-credit grants into the Stripe webhook flow: monthly allowance
 		// reset on invoice.paid and top-up fulfillment on checkout.session.completed
@@ -1704,8 +1710,20 @@ func main() {
 		if aware, ok := campaignService.(campaign.SegmentAware); ok {
 			aware.WireSegments(segmentService)
 		}
+		// A start counts against the organization's own active-campaign limit, overrides included.
+		if aware, ok := campaignService.(campaign.LimitsAware); ok {
+			aware.WireLimits(organizationService)
+		}
 		if aware, ok := campaignService.(campaign.CustomHostsAware); ok {
 			aware.WireCustomHosts(customHosts)
+		}
+		// Create and duplicate read the operator's daily new-campaign ceiling.
+		var campaignCeiling dailythrottle.CampaignCeiling
+		if instanceSettings != nil {
+			campaignCeiling = instanceSettings
+		}
+		if aware, ok := campaignService.(campaign.CreationCeilingAware); ok {
+			aware.WireCreationCeiling(campaignCeiling)
 		}
 		// Delete drops attachment objects and duplicate copies them, so the
 		// campaign service needs the store the attachment handler writes to.
@@ -1726,6 +1744,7 @@ func main() {
 			Storage:     s3ForHandler,
 			Limits:      featureGateService,
 			Throttle:    dailyThrottleService,
+			Ceiling:     campaignCeiling,
 			Logs:        campaignLogRepository,
 		})
 		// Attaching a lead to a running campaign has to wake that campaign's
@@ -1834,6 +1853,11 @@ func main() {
 		// service instances the HTTP handlers use.
 		aiToolRegistry = aitools.BuildRegistry(aitools.Deps{
 			MailboxLock: &aiMailboxLock,
+			AdvisorRefresh: func(orgID uuid.UUID) {
+				if advisorService != nil {
+					advisor.RefreshNow(advisorService, orgID, "change")
+				}
+			},
 			Contacts:    contactService,
 			CRM:         crmService,
 			Campaigns:   campaignService,
@@ -1866,6 +1890,8 @@ func main() {
 			FeatureGate:    featureGateService,
 			ToolMigrations: toolMigrations,
 			Skills:         skillsService,
+			ReplyDrafts:    repository.NewAIDraftRepository(primaryDB.Pool),
+			DraftReady:     streamingPublisher.PublishAIDraftReady,
 			AppBaseURL:     cfg.GetStringOptional(ctx, "APP_BASE_URL", "app_base_url", ""),
 			// tasksService is built later in boot, so it is read at call time.
 			WarmupScheduler: func(ctx context.Context, accountID uuid.UUID) error {
@@ -1946,6 +1972,13 @@ func main() {
 
 		// Apollo list imports and enrichment, and Clay's inbound rows; both run
 		// through the contact importer.
+		companyEnrichServiceForHandler = companyenrich.NewService(companyenrich.Deps{
+			Integrations: integrationServiceForHandler,
+			Contacts:     repository.NewCompanyEnrichContactRepository(primaryDB, contactRepostory),
+			Importer:     contactService,
+		})
+		integrationServiceForHandler.SetCredentialCheck(models.IntegrationCompanyEnrich, companyEnrichServiceForHandler.CredentialCheck)
+
 		apolloServiceForHandler = apollo.NewService(apollo.Deps{
 			Repo:         repository.NewApolloRepository(primaryDB.Pool),
 			Integrations: integrationServiceForHandler,
@@ -2015,6 +2048,10 @@ func main() {
 			inboxAgentService.WireDraftGate(inboxtag.NewDraftGate(inboxTagRepository))
 		}
 		advancedService.WireInboxAgent(inboxAgentService)
+		// A reply queued on a thread resolves its pending agent draft, whichever path sent it.
+		if aware, ok := emailSendService.(emailsend.ThreadDraftsAware); ok {
+			aware.WireThreadDrafts(&inboxagent.DraftSettler{Drafts: aiDraftRepo, Audit: auditService})
+		}
 		// Slack app: the assistant, the inbox mirror's actions and notifications.
 		// Built here because it needs the agent, the tool registry and the drafts.
 		var slackRedis *redis.Client
@@ -2086,7 +2123,6 @@ func main() {
 		tasksService.SetUnsubscribeLinks(unsubSigner, unsubscribeLinkRepository)
 		mailboxConnectService = mailboxconnect.New(repository.NewMailboxConnectLinkRepository(primaryDB.Pool), emailService, tasksService,
 			organizationService, connectDescriber{orgs: organizationService, apps: mailboxOAuthAppService}, cache, oauthPublicBaseURL(apiCfg.Hostname))
-		mailboxConnectService.WirePartnerTools(featureGateService)
 		// Sequence action nodes that pin a contact into or out of a segment,
 		// both on the scheduled path (tasks) and the instant reply path (advanced).
 		if aware, ok := tasksService.(tasks.SegmentAware); ok {
@@ -2178,6 +2214,7 @@ func main() {
 			Store:             emailRepostory,
 			Cache:             cache,
 			GoogleKey:         config.GoogleDelegationKey(),
+			GoogleGrantKey:    config.GoogleGrantKey(),
 			MicrosoftClientID: outlookApp.ClientID,
 			MicrosoftSecret:   outlookApp.ClientSecret,
 			MicrosoftRedirect: outlookApp.RedirectURL,
@@ -2206,6 +2243,8 @@ func main() {
 			Delegator: delegationService, Mailboxes: emailService, Publisher: streamingPublisher,
 			// Buying needs a paid plan; the gate answers yes on a self-host.
 			Plans: featureGateService, Ops: opsNotifier,
+			// A mailbox is priced by the plan the workspace pays at.
+			Subscriptions: subscriptionRepository,
 			// Mailbox photos are private objects; a new domain forwards to the workspace's brand website by default.
 			Blobs: s3ForHandler, Websites: brandRepository,
 			// Only a self-host shows an unconfigured store as locked; hosted keeps it hidden until the key is added.
@@ -2290,6 +2329,10 @@ func main() {
 			Cache:     cache,
 			NewClient: sandboxVendors,
 		})
+		// A linked GraphKit workspace is a vendor that runs on the store's GraphKit connection.
+		vendorConnService.WireGraphKit(storeService)
+		storeService.WireLinkedMailboxes(vendorConnService)
+		delegationService.WirePurchasedTokens(partner.TokenRouter{Linked: vendorConnService, Fallback: storeService})
 		// A client names its own vendor account on a connect link.
 		if connectLinkService != nil {
 			connectLinkService.WireVendors(vendorConnService)
@@ -2365,6 +2408,7 @@ func main() {
 			sendingDomainService.WireVendors(vendorConnService)
 		}
 		go vendorConnService.StartReconnect(ctx)
+		go vendorConnService.StartGraphKitAutoAdd(ctx)
 		go mailboxImportService.Start(ctx)
 		tasksService.SetAISearch(aiSearch)
 		// Research-mode AI variables run a bounded web-research agent over the
@@ -2579,7 +2623,7 @@ func main() {
 		partnerService.WireMailboxes(partnerMailboxes)
 		if delegationService != nil {
 			// One token source for purchased Google mailboxes: a partner's callback for what it attached, else the store.
-			tokens := partner.TokenRouter{Partners: partnerService}
+			tokens := partner.TokenRouter{Partners: partnerService, Linked: vendorConnService}
 			if storeService != nil {
 				tokens.Fallback = storeService
 			}
@@ -3113,10 +3157,11 @@ func main() {
 		LeadSyncService: leadSyncServiceForHandler,
 
 		// Native Salesforce sync
-		SalesforceService: salesforceServiceForHandler,
-		ApolloService:     apolloServiceForHandler,
-		ClayService:       clayServiceForHandler,
-		LeadFinderService: leadFinderServiceForHandler,
+		SalesforceService:    salesforceServiceForHandler,
+		ApolloService:        apolloServiceForHandler,
+		CompanyEnrichService: companyEnrichServiceForHandler,
+		ClayService:          clayServiceForHandler,
+		LeadFinderService:    leadFinderServiceForHandler,
 
 		WebsocketURI: websocketURI,
 
