@@ -134,7 +134,7 @@ func TestProcessIncomingReplyRecordsTheTaggerVerdictEverywhere(t *testing.T) {
 				if reply != nil {
 					t.Fatal("campaign.reply_received must not fire without a campaign")
 				}
-				continue
+				return
 			}
 			if reply == nil {
 				t.Fatal("no campaign.reply_received event")

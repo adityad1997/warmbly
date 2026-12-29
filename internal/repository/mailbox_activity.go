@@ -21,6 +21,12 @@ func lastUniboxSentSQL(accountExpr string) string {
 		` ORDER BY ue.internal_date DESC NULLS LAST, ue.id DESC LIMIT 1)`
 }
 
+// lastOtherSendSQL is lastOtherDispatchSQL joined with the latest synced Sent
+// row, so every pre-send spacing check reads the same clock.
+func lastOtherSendSQL() string {
+	return `SELECT GREATEST((` + lastOtherDispatchSQL + `), ` + lastUniboxSentSQL("$1") + `)`
+}
+
 // lastUniboxSentLateral is the LEFT JOIN LATERAL form used by the batch
 // min-gap clock. alias is the selected column name (e.g. "at").
 func lastUniboxSentLateral(accountExpr, alias string) string {
