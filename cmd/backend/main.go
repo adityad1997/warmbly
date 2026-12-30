@@ -816,6 +816,13 @@ func main() {
 
 		// New repositories for subscription & worker management
 		subscriptionRepository := repository.NewSubscriptionRepository(primaryDB.Pool)
+		// Behind a transaction pooler the Premium pool lock waits on Stripe from a direct session, never on a pooled connection.
+		if locks, err := primaryDB.SessionLocks(); err != nil {
+			errs.CaptureFatal(err)
+			log.Fatal(err)
+		} else if locks != nil {
+			subscriptionRepository.(repository.SessionLocker).UseSessionLocks(locks)
+		}
 		planRepository := repository.NewPlanRepository(primaryDB.Pool)
 
 		// Admin + discount management. Constructed before the Stripe service:
@@ -2029,7 +2036,7 @@ func main() {
 		// leaves Layer 3 disabled (the ambiguous middle resolves to "unknown").
 		if aiProvider != nil {
 			replyclassify.SetModelClassifier(func(ctx context.Context, system, user string) (string, error) {
-				res, err := aiProvider.Complete(ctx, generation.CompletionRequest{System: system, Prompt: user, MaxTokens: 16, Temperature: generation.Deterministic()})
+				res, err := aiProvider.Complete(ctx, generation.CompletionRequest{System: system, Prompt: user, MaxTokens: replyclassify.ModelMaxTokens, Temperature: generation.Deterministic()})
 				if err != nil {
 					return "", err
 				}
@@ -2697,6 +2704,13 @@ func main() {
 			s3,
 			credEncrypter,
 		).WithOrganizationKeys(cipherService).Start(ctx, 1*time.Minute)
+
+		// Finish deleting a workspace: remove the campaign attachments and
+		// email images it left in the blob store, recorded by the delete.
+		go jobs.NewWorkspaceObjectErasureJob(
+			repository.NewWorkspaceObjectErasureRepository(primaryDB),
+			s3,
+		).Start(ctx, 1*time.Minute)
 
 		// Workspace archives: export a whole organization to a portable file
 		// and import one back, so a workspace can move between instances.

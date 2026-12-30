@@ -175,6 +175,12 @@ Run `pnpm proof contact-sent-email` on `sandbox` after the worker sends
 The first full sync can follow the send by several minutes. This flow reads
 the actual sandbox message, so a send event alone is too early.
 
+## Inbox bulk selection proof fixtures
+
+Apply `fixtures/unibox-bulk.sql` to this worktree's isolated rich-seed database before every recording, then
+run `QA_UNIBOX_BULK_FIXTURES=1 pnpm proof unibox-bulk`. The fixture fills the Inbox with 1,300 synthetic
+conversations; the flow archives them, holding each archive request for 700 ms so the wait can be seen.
+
 ## Unibox Drafts proof fixtures
 
 Apply `fixtures/unibox-drafts.sql` to this worktree's isolated rich-seed database,
@@ -182,6 +188,12 @@ then run `QA_UNIBOX_DRAFTS_FIXTURES=1 pnpm proof unibox-drafts`. The fixture add
 one inert pending agent reply and places one synthetic mailbox message in Drafts.
 The walkthrough opens the agent reply for review without sending it.
 Run `QA_UNIBOX_DRAFTS_FIXTURES=1 pnpm proof unibox-replies` with the same fixture for workspace preferences, the unanswered filter and Ctrl+J. This walkthrough saves preferences in the local seed and simulates the model response.
+
+## Unibox campaigns proof fixtures
+
+Apply `fixtures/unibox-campaigns.sql` to this worktree's isolated rich-seed database, clear the stack's private
+Redis, then run `QA_UNIBOX_CAMPAIGNS_FIXTURES=1 pnpm proof unibox-campaigns`. The fixture pauses the seeded draft
+campaign and records the campaign sends the seeded conversations answer, one of them from a deleted campaign.
 
 ## Fleet admin proof fixtures
 
